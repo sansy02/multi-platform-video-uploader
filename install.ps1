@@ -35,9 +35,9 @@ if (-not (Test-Path -LiteralPath ".venv\Scripts\python.exe")) {
 }
 Write-Host "Python 环境已就绪（.venv 文件夹）。"
 
-# 3. 依赖（pyproject.toml 里列的那些）
+# 3. 依赖：严格按 uv.lock 里锁定的版本装，和作者实测通过的环境一致
 Step "[3/4] 安装依赖（第一次比较慢）"
-uv pip install --python ".venv\Scripts\python.exe" -e .
+uv sync --frozen
 if ($LASTEXITCODE -ne 0) { Fail "依赖没装上。请检查网络后再双击「安装.bat」。" }
 
 # 4. 浏览器内核：patchright 和 TikTok 用的 playwright 共用同一版 Chromium；国内先走镜像，不行再走官方
