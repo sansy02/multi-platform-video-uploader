@@ -4,6 +4,8 @@ from __future__ import annotations
 import asyncio
 import inspect
 import os
+import re
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -348,6 +350,41 @@ class XiaoHongShuBaseUploader(BaseVideoUploader):
         time_input = page.locator('.d-datepicker-input-filter input.d-text')
         await time_input.fill(str(publish_date_hour))
         await asyncio.sleep(1)
+        # 日期弹层填完不会自己关（回车、Esc 都不行），按 Tab 失焦再点一下旁边的「更多设置」标题把它关掉；
+        # 然后核对页面上真的是这个时间，不对就不发。
+        await page.keyboard.press("Tab")
+        try:
+            await page.get_by_text("更多设置", exact=True).first.click(timeout=3000)
+        except Exception:
+            pass
+        await asyncio.sleep(0.5)
+        actual = (await time_input.input_value()).strip()
+        if actual != publish_date_hour:
+            raise RuntimeError(
+                f"小红书定时没设上（页面上是「{actual or '空'}」，要的是「{publish_date_hour}」），这次没有发布。"
+                "小红书只能定在 14 天以内。"
+            )
+        if not await page.get_by_role("button", name="定时发布", exact=True).count():
+            raise RuntimeError("打开了定时发布，但页面上没出现「定时发布」按钮，这次没有发布。")
+        xiaohongshu_logger.info(_msg("🕒", f"定时已设为 {publish_date_hour}"))
+
+    async def dismiss_guides(self, page: Page) -> None:
+        """关掉「我知道了」这类新功能引导气泡（比如盖在封面上的「PK封面」提示）。只是关提示，不改任何设置。"""
+        guide_buttons = page.get_by_role("button", name="我知道了", exact=True)
+        for _ in range(3):
+            clicked = False
+            for i in range(await guide_buttons.count()):
+                button = guide_buttons.nth(i)
+                try:
+                    if await button.is_visible():
+                        await button.click(timeout=3000)
+                        await page.wait_for_timeout(500)
+                        clicked = True
+                        break
+                except Exception:
+                    pass
+            if not clicked:
+                return
 
     async def set_location(self, page: Page, location: str = "青岛市"):
         if not location:
@@ -475,6 +512,10 @@ class XiaoHongShuBaseUploader(BaseVideoUploader):
         容错：任一步失败记 warning 跳过、继续发布，不中断。
         """
         source = getattr(self, "repost_source", "") or ""
+        if not source:
+            # 只有明确给了转载来源才声明「来源转载」。原来不管什么视频都会被标成转载（来源还是空的），
+            # 自己拍、自己做的视频会因此被错标。
+            return
         try:
             # 1. 点「添加内容类型声明」
             trigger = page.get_by_text("添加内容类型声明", exact=False).first
@@ -567,58 +608,64 @@ class XiaoHongShuVideo(XiaoHongShuBaseUploader):
 
         xiaohongshu_logger.info(_msg("🖼️", "小人准备设置封面"))
 
-        # 封面设置为增强步骤：失败时记 warning 跳过、继续发布（用视频首帧兜底）。
+        # 2026-12 小红书改版后的封面流程（实测）：
+        #   封面区鼠标移上去才出现「编辑封面」→ 点开「设置封面」窗口 → 帧条右边「+ 上传」选图片 → 右下角「完成」。
+        # 封面区常盖着「PK封面」引导气泡，挡住鼠标，要先点「我知道了」。
+        # 封面是锦上添花：设置失败就用视频第一帧继续发布。
         try:
-            # 发布页封面区域内嵌，点击 div.upload-cover 打开封面弹窗（d-modal）。
-            cover_section = page.locator("text=设置封面").first
             try:
-                await cover_section.scroll_into_view_if_needed(timeout=5000)
+                # 视频转码完才能截帧/换封面，最多等 90 秒
+                await page.locator("div.preview-new").first.wait_for(state="visible", timeout=90000)
             except Exception:
                 pass
-            await page.wait_for_timeout(2000)
+            await self.dismiss_guides(page)
 
-            # 1. 点击 div.upload-cover 打开封面弹窗
-            upload_cover = page.locator("div.upload-cover").first
-            if not await upload_cover.count():
-                upload_cover = page.locator("div.cover-plugin-preview div.default.pointer").first
-            await upload_cover.click(force=True)
-            await page.wait_for_timeout(3000)
+            cover = page.locator("div.cover-plugin-preview div.default").first
+            await cover.scroll_into_view_if_needed(timeout=10000)
+            edit_entry = page.locator("div.cover-plugin-preview div.cover-edit-entry").first
+            for _ in range(3):
+                await cover.hover(timeout=10000)
+                await page.wait_for_timeout(500)
+                if await edit_entry.is_visible():
+                    break
+            await edit_entry.click(timeout=10000)
 
-            # 2. 切换到「上传封面」tab（默认在「截取封面」）
-            upload_tab = page.get_by_text("上传封面", exact=True).first
-            await upload_tab.wait_for(state="visible", timeout=10000)
-            await upload_tab.click()
-            await page.wait_for_timeout(2000)
+            # 用「接住选文件窗口」的方式传图：直接往这个窗口里的文件框塞文件不稳定
+            upload_button = page.locator("label.upload-btn").first
+            await upload_button.wait_for(state="visible", timeout=15000)
+            async with page.expect_file_chooser(timeout=10000) as chooser_info:
+                await upload_button.click(timeout=5000)
+            chooser = await chooser_info.value
+            await chooser.set_files(thumbnail_path)
+            await page.locator("button.uploaded-thumbnail").first.wait_for(state="visible", timeout=30000)
+            await page.wait_for_timeout(1500)
 
-            # 3. 找到图片 file input（parent class: upload-wrapper）并上传
-            file_input = page.locator('div.upload-wrapper input[type="file"][accept*="image"]').first
-            if not await file_input.count():
-                file_input = page.locator('input[type="file"][accept*="image"]').last
-            await file_input.set_input_files(thumbnail_path)
-            await page.wait_for_timeout(4000)  # 等图片加载+裁剪渲染
-
-            # 4. 点「确定」按钮
-            modal_footer = page.locator("div.d-modal-footer")
-            confirm = modal_footer.get_by_text("确定", exact=True).first
-            if not await confirm.count():
-                confirm = page.get_by_role("button", name="确定").first
-            await confirm.wait_for(state="visible", timeout=10000)
-            await confirm.click()
-
-            # 5. 等弹窗关闭
-            modal = page.locator("div.d-modal")
-            try:
-                await modal.first.wait_for(state="hidden", timeout=15000)
-            except Exception:
-                pass
+            await page.get_by_role("button", name="完成", exact=True).first.click(timeout=10000)
+            await page.locator("div.d-modal-mask").first.wait_for(state="hidden", timeout=15000)
             xiaohongshu_logger.success(_msg("🥳", "封面已经设置完成"))
         except Exception as exc:
-            xiaohongshu_logger.warning(_msg("🖼️", f"封面设置失败，跳过该步骤继续发布（用视频首帧）：{exc}"))
+            xiaohongshu_logger.warning(_msg("🖼️", f"封面没设置成功，这次用视频第一帧当封面继续发布：{exc}"))
+            await self.close_cover_editor(page)
+
+    async def close_cover_editor(self, page: Page) -> None:
+        """封面设置失败时关掉封面窗口（不关的话会挡住后面的发布按钮）。点「完成」保持原封面，不行再按 Esc。"""
+        mask = page.locator("div.d-modal-mask").first
+        try:
+            if not (await mask.count() and await mask.is_visible()):
+                return
+        except Exception:
+            return
+        for attempt in ("完成", "Escape"):
             try:
-                await page.keyboard.press("Escape")
-                await page.wait_for_timeout(500)
+                if attempt == "完成":
+                    await page.get_by_role("button", name="完成", exact=True).first.click(timeout=5000)
+                else:
+                    await page.keyboard.press("Escape")
+                await mask.wait_for(state="hidden", timeout=5000)
+                return
             except Exception:
-                pass
+                continue
+        raise RuntimeError("封面窗口关不掉，会挡住发布按钮。这次没有发布，请加 --headed 看一下页面。")
 
     async def upload_video_content(self, page: Page) -> None:
         xiaohongshu_logger.info(_msg("🏃", f"小人开始搬运视频: {self.title}.mp4"))
@@ -626,47 +673,11 @@ class XiaoHongShuVideo(XiaoHongShuBaseUploader):
         publish_url = _build_xhs_creator_url(
             "/publish/publish?from=homepage&target=video"
         )
-        await page.goto(publish_url)
-        await page.wait_for_url(publish_url)
+        # domcontentloaded：默认要等整页 load，有些统计/字体请求偶尔卡很久，会白白超时
+        await page.goto(publish_url, wait_until="domcontentloaded")
+        await page.wait_for_url(publish_url, wait_until="domcontentloaded")
         await page.locator("div[class^='upload-content'] input[class='upload-input']").set_input_files(self.file_path)
-
-        while True:
-            try:
-                upload_input = await page.wait_for_selector('input.upload-input', timeout=3000)
-                preview_new = await upload_input.query_selector(
-                    'xpath=following-sibling::div[contains(@class, "preview-new")]')
-                if preview_new:
-                    # 获取整个预览区域的文本，更鲁棒地判断上传状态
-                    all_text = await preview_new.inner_text()
-                    upload_success = any(keyword in all_text for keyword in ['上传成功', '分辨率', '重新上传', '编辑封面', '已上传', '已选择', '100%'])
-                    
-                    if not upload_success:
-                        # 检查是否有特定的状态码或百分比
-                        stage_elements = await preview_new.query_selector_all('div.stage')
-                        for stage in stage_elements:
-                            text_content = await page.evaluate('(element) => element.textContent', stage)
-                            if '上传成功' in text_content or '分辨率' in text_content:
-                                upload_success = True
-                                break
-                    
-                    if upload_success:
-                        xiaohongshu_logger.success(_msg("🥳", "视频已经传完啦"))
-                        break
-                    
-                    if self.debug:
-                        normalized_text = all_text.strip().replace("\n", " ")
-                        xiaohongshu_logger.debug(_msg("🧍", f"预览区域内容: {normalized_text}"))
-                    xiaohongshu_logger.debug(_msg("🧍", "还没看到上传成功标识，小人继续等一会"))
-                else:
-                    # 尝试检查标题输入框是否已经出现，如果是，说明已经进入编辑状态
-                    title_container = page.locator('input[placeholder*="填写标题"]')
-                    if await title_container.count() > 0 and await title_container.is_visible():
-                        xiaohongshu_logger.success(_msg("🥳", "虽然没看到预览区，但标题框出来了，小人继续"))
-                        break
-                    xiaohongshu_logger.debug(_msg("🧍", "还没拿到预览区域，小人继续等一会"))
-            except Exception as e:
-                xiaohongshu_logger.debug(_msg("😵", f"上传状态还没稳定下来，小人继续观察: {e}"))
-            await asyncio.sleep(2)
+        await self.wait_video_uploaded(page)
 
         xiaohongshu_logger.info(_msg("✍️", "小人开始填标题、描述和话题"))
         await self.fill_meta(page)
@@ -680,23 +691,66 @@ class XiaoHongShuVideo(XiaoHongShuBaseUploader):
         if self.publish_strategy == XIAOHONGSHU_PUBLISH_STRATEGY_SCHEDULED and self.publish_date != 0:
             await self.set_schedule_time_xiaohongshu(page, self.publish_date)
 
-        while True:
+        await self.click_publish(page)
+
+    async def wait_video_uploaded(self, page: Page) -> None:
+        """等视频真正传完。
+
+        选好视频后标题框马上就出现了，原来的写法一看到标题框就往下走，大视频还没传完就去点发布。
+        现在看页面上的「上传中 NN%」：它消失、出现视频信息或「转码中，不影响发布」才算传完。最多等 30 分钟。
+        """
+        deadline = time.monotonic() + 30 * 60
+        last_report = 0.0
+        while time.monotonic() < deadline:
+            # 上传区域的三种状态：div.uploading（上传中 NN%）、div.stage（转码中）、div.preview-new（传完后的视频信息）
+            states = {}
+            for name in ("uploading", "stage", "preview-new"):
+                box = page.locator(f"div.{name}").first
+                try:
+                    if await box.count() and await box.is_visible():
+                        states[name] = (await box.inner_text(timeout=2000)).replace("\n", " ").strip()
+                except Exception:
+                    pass
+            if any("上传失败" in text for text in states.values()):
+                raise RuntimeError("小红书提示视频上传失败，这次没有发布。请检查网络或换个视频文件后再发。")
+            if "uploading" in states:
+                if time.monotonic() - last_report > 15:
+                    percent = re.search(r"\d+%", states["uploading"])
+                    xiaohongshu_logger.info(_msg("📤", f"视频上传中 {percent.group(0) if percent else ''}"))
+                    last_report = time.monotonic()
+            elif states:
+                xiaohongshu_logger.success(_msg("🥳", "视频已经传完啦"))
+                return
+            await asyncio.sleep(2)
+        raise RuntimeError("小红书视频 30 分钟还没传完，这次没有发布。请检查网络后再发一次。")
+
+    async def click_publish(self, page: Page) -> None:
+        """点「发布」/「定时发布」并等跳到发布成功页。
+
+        原来是无限循环、每 3 秒点一次；这里最多等 3 分钟，按钮显示「提交中」时不重复点，
+        两次点击之间至少等 15 秒。超时就报错并提醒先去小红书确认，免得重复发布。
+        """
+        label = "定时发布" if self.publish_strategy == XIAOHONGSHU_PUBLISH_STRATEGY_SCHEDULED else "发布"
+        button = page.get_by_role("button", name=label, exact=True).first
+        await self.dismiss_guides(page)
+        deadline = time.monotonic() + 180
+        while time.monotonic() < deadline:
+            if "/publish/success" in page.url:
+                break
             try:
-                if self.publish_strategy == XIAOHONGSHU_PUBLISH_STRATEGY_SCHEDULED:
-                    await page.locator('button:has-text("定时发布")').click()
-                else:
-                    await page.locator('button:has-text("发布")').click()
-                await page.wait_for_url(
-                    XHS_PUBLISH_SUCCESS_URL_PATTERN,
-                    timeout=3000
-                )
-                xiaohongshu_logger.success(_msg("🥳", "视频发布成功，小人开心收工"))
+                busy = await button.get_attribute("aria-busy", timeout=3000) == "true"
+                if not busy and await button.is_visible() and await button.is_enabled():
+                    await button.click(timeout=5000)
+                await page.wait_for_url(XHS_PUBLISH_SUCCESS_URL_PATTERN, wait_until="domcontentloaded", timeout=15000)
                 break
             except Exception:
                 xiaohongshu_logger.info(_msg("🏃", "小人正在冲刺发布视频"))
                 if self.debug:
                     await page.screenshot(full_page=True)
                 await asyncio.sleep(0.5)
+        else:
+            raise RuntimeError("点了发布，但 3 分钟内没跳到发布成功页。先去小红书看看有没有发出去，别直接重发。")
+        xiaohongshu_logger.success(_msg("🥳", "视频发布成功，小人开心收工"))
 
     async def upload(self, playwright: Playwright) -> None:
         xiaohongshu_logger.info(_msg("🧍", "小人先检查 cookie、视频文件、封面和发布时间"))
@@ -707,7 +761,8 @@ class XiaoHongShuVideo(XiaoHongShuBaseUploader):
             permissions=["geolocation"],
             storage_state=self.account_file,
         )
-        context = await set_init_script(context)
+        # 不注入 stealth 脚本：patchright 的 init script 靠拦截网络请求实现，会卡住大视频的分块上传
+        # （抖音实测如此，见 douyin_uploader）。patchright 本身已经防检测。
 
         try:
             page = await context.new_page()

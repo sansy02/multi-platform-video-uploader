@@ -197,6 +197,18 @@ class TiktokVideo(object):
         await browser.close()
 
     async def add_title_tags(self, page):
+        # TikTok may show an informational modal over the editor after video selection.
+        # Dismiss it before clicking the title field so it cannot intercept pointer events.
+        modal = self.locator_base.locator('div.TUXModal-overlay[data-transition-status="open"]')
+        if await modal.count():
+            dialog = modal.last
+            close_button = dialog.locator('button[aria-label="Close"], button:has-text("Got it"), button:has-text("OK"), button:has-text("Continue")').first
+            if await close_button.count():
+                await close_button.click()
+                await modal.wait_for(state="hidden", timeout=5000)
+            else:
+                await page.keyboard.press("Escape")
+                await modal.wait_for(state="hidden", timeout=5000)
 
         editor_locator = self.locator_base.locator('div.public-DraftEditor-content')
         await editor_locator.click()
@@ -307,3 +319,4 @@ class TiktokVideo(object):
     async def main(self):
         async with async_playwright() as playwright:
             await self.upload(playwright)
+

@@ -978,13 +978,17 @@ class DouYinVideo(DouYinBaseUploader):
             storage_state=f"{self.account_file}",
             permissions=["geolocation"],
         )
-        context = await set_init_script(context)
+        # 视频上传不再注入 stealth 脚本：patchright 的 init script 靠拦截网络请求实现，拦截开着时
+        # 大视频的分块上传请求会卡住发不出去，页面约 60 秒后显示「上传失败」并无限重试。
+        # patchright 本身已经防检测，去掉后 30MB+ 的视频十几秒就传完（2026-12-03 实测）。
 
         page = await context.new_page()
         await page.goto("https://creator.douyin.com/creator-micro/content/upload", wait_until="domcontentloaded", timeout=90000)
         douyin_logger.info(_msg("🏃", f"小人开始搬运视频: {self.title}.mp4"))
         douyin_logger.info(_msg("🧭", "小人正在赶往上传主页"))
-        await page.wait_for_url("https://creator.douyin.com/creator-micro/content/upload", timeout=90000)
+        # 这里和下面几处 wait_for_url 都用 domcontentloaded：默认要等整页 load，抖音有些字体/统计请求
+        # 偶尔会卡很久，明明已经在上传页却 90 秒超时退出（2026-12-03 遇到）。真正的就绪信号是后面的上传 input。
+        await page.wait_for_url("https://creator.douyin.com/creator-micro/content/upload", wait_until="domcontentloaded", timeout=90000)
 
         # ── 进入页面后可能弹身份验证（短信验证码）或被踢到登录页 ──
         await page.wait_for_timeout(2000)
@@ -1005,6 +1009,7 @@ class DouYinVideo(DouYinBaseUploader):
             try:
                 await page.wait_for_url(
                     "https://creator.douyin.com/creator-micro/content/publish?enter_from=publish_page",
+                    wait_until="domcontentloaded",
                     timeout=3000,
                 )
                 douyin_logger.info(_msg("🥳", "已经进入 version_1 发布页面"))
@@ -1013,6 +1018,7 @@ class DouYinVideo(DouYinBaseUploader):
                 try:
                     await page.wait_for_url(
                         "https://creator.douyin.com/creator-micro/content/post/video?enter_from=publish_page",
+                        wait_until="domcontentloaded",
                         timeout=3000,
                     )
                     douyin_logger.info(_msg("🥳", "已经进入 version_2 发布页面"))
@@ -1026,7 +1032,10 @@ class DouYinVideo(DouYinBaseUploader):
         await self.fill_title_and_description(page, self.title, self.desc, self.tags)
         douyin_logger.info(_msg("🏷️", f"小人一共贴了 {len(self.tags)} 个话题"))
 
+        upload_failures = 0  # 原来会无限重试；连续失败 5 次就停下报错，免得一直空转
         while True:
+            if upload_failures >= 5:
+                raise RuntimeError("抖音视频连续 5 次上传失败，已停止重试。请检查网络后再发一次。")
             try:
                 number = await page.locator('[class^="long-card"] div:has-text("重新上传")').count()
                 if number > 0:
@@ -1035,7 +1044,8 @@ class DouYinVideo(DouYinBaseUploader):
                 douyin_logger.info(_msg("🏃", "小人正在努力上传视频"))
                 await asyncio.sleep(2)
                 if await page.locator('div.progress-div > div:has-text("上传失败")').count():
-                    douyin_logger.error(_msg("😵", "检测到上传失败，小人准备重试"))
+                    upload_failures += 1
+                    douyin_logger.error(_msg("😵", f"检测到上传失败（第 {upload_failures} 次），小人准备重试"))
                     await self.handle_upload_error(page)
             except Exception:
                 douyin_logger.debug(_msg("🧍", "小人还在等视频上传完成"))
@@ -1098,6 +1108,7 @@ class DouYinVideo(DouYinBaseUploader):
                     await publish_button.click(force=True)
                 await page.wait_for_url(
                     "https://creator.douyin.com/creator-micro/content/manage**",
+                    wait_until="domcontentloaded",
                     timeout=3000,
                 )
                 douyin_logger.success(_msg("🥳", "视频发布成功，小人开心收工"))

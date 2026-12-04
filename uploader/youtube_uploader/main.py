@@ -47,12 +47,23 @@ def _build_login_result(success, status, message, account_file, current_url=""):
     }
 
 
+async def _normal_user_agent(browser) -> str:
+    """无头 Chrome 的 UA 里带 "HeadlessChrome"，YouTube Studio 看到就显示“不支持此浏览器”，
+    登录检查会误报失效、上传页也打不开。取浏览器自己的 UA，把 HeadlessChrome 换回 Chrome。"""
+    page = await browser.new_page()
+    try:
+        return (await page.evaluate("navigator.userAgent")).replace("HeadlessChrome", "Chrome")
+    finally:
+        await page.close()
+
+
 async def cookie_auth(account_file) -> bool:
     """登录态是否仍有效：带 cookie 打开 Studio，没被踢到 Google 登录页且进入了频道页即有效。"""
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch(headless=True, channel="chrome")
         try:
-            context = await browser.new_context(storage_state=account_file)
+            context = await browser.new_context(storage_state=account_file,
+                                                user_agent=await _normal_user_agent(browser))
             context = await set_init_script(context)
             page = await context.new_page()
             await page.goto(STUDIO_URL, wait_until="domcontentloaded")
@@ -202,8 +213,12 @@ class YouTubeVideo(BaseVideoUploader):
             headless=self.headless, channel="chrome",
             proxy={"server": YT_PROXY} if YT_PROXY else None,
         )
-        context = await browser.new_context(storage_state=self.account_file)
-        context = await set_init_script(context)
+        context_options = {"storage_state": self.account_file}
+        if self.headless:  # 有界面时 UA 本来就正常
+            context_options["user_agent"] = await _normal_user_agent(browser)
+        context = await browser.new_context(**context_options)
+        # 不注入 stealth 脚本：patchright 的 init script 靠拦截网络请求实现，会卡住大文件的分块上传
+        # （抖音上实测如此）。patchright 本身已经防检测。
         page = await context.new_page()
         page.set_default_timeout(60000)
 

@@ -68,6 +68,12 @@ async def check_youtube_account(account_name: str) -> bool:
 
 
 async def upload_youtube_video(request: YouTubeVideoUploadRequest) -> Path:
+    # 本版 YouTubeVideo 没有实现定时发布：原来下面调用的 app.set_publish_date() 根本不存在，
+    # 每次上传都会报 AttributeError。这里直接拒绝定时，免得“以为定时了、其实马上公开”。
+    if isinstance(request.schedule, datetime):
+        raise RuntimeError(
+            "YouTube 暂不支持定时发布。可以先加 --visibility private 上传，再到 YouTube Studio 里设置定时。"
+        )
     account_file = resolve_account_file("youtube", request.account_name)
     is_ready = await youtube_setup(str(account_file), handle=False)
     if not is_ready:
@@ -87,7 +93,6 @@ async def upload_youtube_video(request: YouTubeVideoUploadRequest) -> Path:
         debug=request.debug,
         headless=request.headless,
     )
-    app.set_publish_date(request.schedule)
     await app.main()
     return account_file
 

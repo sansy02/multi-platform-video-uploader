@@ -12,6 +12,8 @@ dependencies = [
   "loguru==0.7.3",
   "opencv-python>=4.13.0.92",
   "patchright==1.58.2",
+  # TikTok 上传（uploader/tk_uploader）用的是原版 playwright；1.58.0 和 patchright 1.58.2 用同一版 Chromium，不用多下一个浏览器
+  "playwright==1.58.0",
   "qrcode==8.2",
   "requests==2.32.3",
   "segno>=1.6.6",
