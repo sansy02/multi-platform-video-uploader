@@ -195,3 +195,8 @@ videoFile
 
 # 本地个人使用的浏览器自动化开发 Skill，不随开源仓库发布
 /skills/browser-automation-dev/
+
+# 本地运行时产生的文件（登录二维码、日志），里面可能有账号信息，不要提交
+/qrcode.png
+*_qrcode_*.png
+logs/
