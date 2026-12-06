@@ -2,7 +2,7 @@
 
   1 发视频        选视频、选平台（会先检查登录，过期的当场重新登录）、选封面、填标题/简介/标签、
                   选时间，核对后一个平台一个平台地发
-  2 检查登录状态  看抖音 / 视频号 / B站 / TikTok / YouTube / 小红书 哪个登录过期了
+  2 检查登录状态  看抖音 / 视频号 / B站 / TikTok / YouTube 哪个登录过期了
   3 重新登录      按提示扫码或登录
 
 它只是替你拼好并运行「上传说明.md」里的那些命令（sau ... 和 tiktok_upload.py），账号统一用 creator。
@@ -27,16 +27,15 @@ LINE = "=" * 60
 STOPPED = "stopped"
 CTRL_C_EXIT_CODES = {3221225786, -1073741510}  # Windows 上程序被 Ctrl+C 结束时的退出码
 
-PLATFORMS = {"1": "抖音", "2": "视频号", "3": "B站", "4": "TikTok", "5": "YouTube", "6": "小红书"}
-PLATFORM_MENU = "1 抖音   2 视频号   3 B站   4 TikTok   5 YouTube   6 小红书"
-SAU_NAMES = {"抖音": "douyin", "视频号": "tencent", "B站": "bilibili", "YouTube": "youtube", "小红书": "xiaohongshu"}
-XHS_MAX_TAGS = 10  # 小红书最多 10 个话题，超过 sau 会直接报错
+PLATFORMS = {"1": "抖音", "2": "视频号", "3": "B站", "4": "TikTok", "5": "YouTube"}
+PLATFORM_MENU = "1 抖音   2 视频号   3 B站   4 TikTok   5 YouTube"
+SAU_NAMES = {"抖音": "douyin", "视频号": "tencent", "B站": "bilibili", "YouTube": "youtube"}
 BILI_TIDS = ("21 日常 · 138 搞笑 · 76 美食制作 · 17 单机游戏 · 172 手机游戏\n"
              "  201 科学科普 · 95 数码 · 164 健身 · 183 影视剪辑 · 130 音乐综合")
 YT_VISIBILITY = {"": "public", "1": "public", "2": "unlisted", "3": "private"}
 YT_VISIBILITY_NAMES = {"public": "公开", "unlisted": "不公开列出（有链接的人才能看）", "private": "私享（只有自己能看）"}
 COVER_EXTS = {".jpg", ".jpeg", ".png"}
-PORTRAIT_PLATFORMS = ("抖音", "视频号", "TikTok", "小红书")  # 用竖版封面（3:4 / 9:16）
+PORTRAIT_PLATFORMS = ("抖音", "视频号", "TikTok")  # 用竖版封面（3:4 / 9:16）
 LANDSCAPE_PLATFORMS = ("B站", "YouTube")           # 用横版封面（16:9）
 
 CHECKS = {
@@ -45,7 +44,6 @@ CHECKS = {
     "B站": [SAU, "bilibili", "check", "--account", ACCOUNT],
     "TikTok": [PY, "tiktok_upload.py", "--check"],
     "YouTube": [SAU, "youtube", "check", "--account", ACCOUNT],
-    "小红书": [SAU, "xiaohongshu", "check", "--account", ACCOUNT],
 }
 
 LOGINS = {
@@ -64,9 +62,6 @@ LOGINS = {
     "YouTube": ([SAU, "youtube", "login", "--account", ACCOUNT],
                 "会弹出 Chrome 浏览器窗口：在里面登录你的 Google 账号（密码、两步验证都在那个窗口里完成）。\n"
                 "  进到 YouTube Studio 就会自动保存，最多等 10 分钟。如果提示创建频道，先把频道创建好。"),
-    "小红书": ([SAU, "xiaohongshu", "login", "--account", ACCOUNT, "--headed"],
-              "会弹出浏览器窗口：5 分钟内用小红书 App 的「扫一扫」扫码，并在手机上确认。\n"
-              "  窗口里的二维码显示不全的话，打开项目文件夹 cookies 里最新的 xhs_login_qrcode 图片扫。"),
 }
 
 
@@ -94,11 +89,11 @@ def ask_file(prompt: str) -> str:
 
 def ask_platforms() -> list[str]:
     while True:
-        raw = ask("  输入数字，可以多选（例如 16 = 抖音+小红书，123456 = 全部）：")
+        raw = ask("  输入数字，可以多选（例如 13 = 抖音+B站，12345 = 全部）：")
         chosen = [name for key, name in PLATFORMS.items() if key in raw]
         if chosen:
             return chosen
-        print("  请输入 1~6 之间的数字。")
+        print("  请输入 1~5 之间的数字。")
 
 
 def ask_multiline() -> str:
@@ -368,8 +363,6 @@ def upload_flow() -> None:
         print(f"  提醒：抖音标题最多 30 个字，现在有 {len(title)} 个字，多出来的可能被截掉。")
     if "YouTube" in platforms and len(title) > 100:
         print(f"  提醒：YouTube 标题最多 100 个字，现在有 {len(title)} 个字，多出来的会被截掉。")
-    if "小红书" in platforms and len(title) > 20:
-        print(f"  提醒：小红书标题最多 20 个字，现在有 {len(title)} 个字，小红书上只会用前 20 个字。")
 
     desc = ""
     if any(p in platforms for p in SAU_NAMES):
@@ -384,8 +377,6 @@ def upload_flow() -> None:
 
     print(f"\n【{next(steps)}】标签：用空格或逗号隔开，不用写 #。" + ("" if "B站" in platforms else "不要标签就直接按回车。"))
     tags = ask_tags(required="B站" in platforms)
-    if "小红书" in platforms and len(tags) > XHS_MAX_TAGS:
-        print(f"  提醒：小红书最多 {XHS_MAX_TAGS} 个话题，发小红书时只用前 {XHS_MAX_TAGS} 个。")
 
     tid = None
     if "B站" in platforms:
@@ -463,9 +454,6 @@ def platform_cover_args(name: str, covers: dict[str, str | None]) -> list[str]:
         return args
     if name == "TikTok":
         return ["--thumbnail", portrait] if portrait else []
-    if name == "小红书":
-        cover = portrait or landscape  # 小红书封面以竖版 3:4 为主，没有就用横版
-        return ["--thumbnail", cover] if cover else []
     cover = landscape or portrait  # B站、YouTube
     return ["--thumbnail", cover] if cover else []
 
@@ -500,7 +488,7 @@ def build_commands(job: dict) -> list[tuple[str, list[str], str]]:
             if name == "YouTube":
                 argv += ["--visibility", job["yt_visibility"]]
         argv += platform_cover_args(name, job["covers"])
-        tags = job["tags"][:XHS_MAX_TAGS] if name == "小红书" else job["tags"]
+        tags = job["tags"]
         if tags:
             argv += ["--tags", ",".join(tags)]
         if job["schedule"] and not draft and name != "YouTube":
@@ -550,7 +538,7 @@ def run_uploads(commands: list[tuple[str, list[str], str]], tip: str = "") -> No
     if tip:
         print(f"\n  {tip}")
     print("\n  建议去各平台的作品管理里看一眼，确认已经发出"
-          "（定时的会显示待发布；B站、小红书要审核，YouTube 要处理一会儿才能播放）。")
+          "（定时的会显示待发布；B站要审核，YouTube 要处理一会儿才能播放）。")
 
 
 # ---------- 2 检查登录 / 3 重新登录 ----------

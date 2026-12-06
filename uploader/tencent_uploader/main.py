@@ -788,10 +788,13 @@ class TencentBaseUploader(BaseVideoUploader):
                 pass
 
     async def apply_original_statement(self, page: Page) -> None:
-        # 视频号「视频标注」下拉：本项目成片经 AI 处理（TTS 配音、AI 字幕、AI 前贴片），
-        # 依平台合规要求如实选「含AI生成内容」（与「内容为转载」等并列，选定即可、无需填写来源）。
-        # 注意：这与上方独立的「声明原创」复选框是两个不同字段，本项目走 AI 标注、不勾原创声明。
-        label_text = getattr(self, "content_label", None) or "含AI生成内容"
+        # 1) 视频号「声明原创」复选框：页面有且可用时自动勾选，没有或失败则跳过继续发布。
+        await self._declare_original(page)
+
+        # 2) 视频号「视频标注」下拉：默认不加任何标注；只有显式设置了 content_label 才去选。
+        label_text = getattr(self, "content_label", None)
+        if not label_text:
+            return
         try:
             entry = page.get_by_text("选择视频标注", exact=True).first
             if not await entry.count():
@@ -806,6 +809,96 @@ class TencentBaseUploader(BaseVideoUploader):
             tencent_logger.success(_msg("🏷️", f"视频标注已选择：{label_text}"))
         except Exception as exc:
             tencent_logger.warning(_msg("😵", f"设置视频标注「{label_text}」失败，跳过继续发布：{exc}"))
+
+    async def _declare_original(self, page: Page) -> None:
+        """尝试勾选视频号「声明原创」；页面没有该选项或被禁用时直接跳过，不阻塞发布。"""
+        try:
+            checkbox = None
+            for selector in (
+                'div.declare-original-checkbox input.ant-checkbox-input',
+                'label.ant-checkbox-wrapper:has-text("声明原创") input[type="checkbox"]',
+                'label:has-text("声明原创") input[type="checkbox"]',
+            ):
+                cand = page.locator(selector).first
+                if await cand.count():
+                    checkbox = cand
+                    break
+
+            if checkbox is None:
+                tencent_logger.info(_msg("🧾", "当前页面未发现「声明原创」选项，跳过继续发布"))
+                return
+
+            if await checkbox.is_disabled():
+                tencent_logger.info(_msg("🧾", "当前视频不支持「声明原创」（已禁用），跳过继续发布"))
+                return
+
+            if await checkbox.is_checked():
+                tencent_logger.info(_msg("🏷️", "「声明原创」已处于勾选状态"))
+                return
+
+            try:
+                await checkbox.scroll_into_view_if_needed(timeout=3000)
+            except Exception:
+                pass
+            await checkbox.click(force=True)
+            await page.wait_for_timeout(800)
+
+            # 部分账号/视频勾选后会弹出「原创声明」确认弹窗
+            dialog = page.locator("div.declare-original-dialog:visible").first
+            if not await dialog.count():
+                dialog = page.locator("div.weui-desktop-dialog:visible").filter(has_text="原创声明").first
+            if not await dialog.count():
+                tencent_logger.success(_msg("🏷️", "已勾选「声明原创」"))
+                return
+
+            # 若弹窗内有「原创类型」下拉且未选，优先选用户指定的 category，否则选「其他」或首项
+            type_form = dialog.locator("div.original-type-form").first
+            if await type_form.count():
+                dropdown_trigger = type_form.locator("div.weui-desktop-dropdown, div.form-content").first
+                if await dropdown_trigger.count():
+                    await dropdown_trigger.click()
+                    await page.wait_for_timeout(500)
+                    category = getattr(self, "category", None)
+                    picked = False
+                    for target_text in ([category] if category else []) + ["其他"]:
+                        opt = page.locator("ul.weui-desktop-dropdown__list li.weui-desktop-dropdown__list-ele:visible").filter(
+                            has_text=target_text
+                        ).first
+                        if await opt.count():
+                            await opt.click()
+                            await page.wait_for_timeout(400)
+                            picked = True
+                            break
+                    if not picked:
+                        first_opt = page.locator("ul.weui-desktop-dropdown__list li.weui-desktop-dropdown__list-ele:visible").first
+                        if await first_opt.count():
+                            await first_opt.click()
+                            await page.wait_for_timeout(400)
+
+            # 勾选弹窗内的协议同意复选框（如有）
+            agree_cb = dialog.locator('input.ant-checkbox-input, input[type="checkbox"]').first
+            if await agree_cb.count() and not await agree_cb.is_checked():
+                await agree_cb.click(force=True)
+                await page.wait_for_timeout(400)
+
+            # 点击弹窗底部确认按钮（「声明原创」/「确定」）
+            confirm_btn = dialog.locator('button:has-text("声明原创"):not([disabled])').first
+            if not await confirm_btn.count():
+                confirm_btn = dialog.locator('button.weui-desktop-btn_primary:not([disabled])').first
+            if await confirm_btn.count():
+                await confirm_btn.click()
+                await page.wait_for_timeout(600)
+                tencent_logger.success(_msg("🏷️", "已勾选并确认「声明原创」"))
+            else:
+                tencent_logger.warning(_msg("🧾", "原创声明弹窗确认按钮不可用，关闭弹窗跳过继续发布"))
+                await page.keyboard.press("Escape")
+                await page.wait_for_timeout(300)
+        except Exception as exc:
+            tencent_logger.warning(_msg("😵", f"勾选「声明原创」失败，跳过继续发布：{exc}"))
+            try:
+                await page.keyboard.press("Escape")
+            except Exception:
+                pass
 
     async def wait_for_upload_complete(
         self, page: Page, timeout_seconds: int = 3600, max_retries: int = 3

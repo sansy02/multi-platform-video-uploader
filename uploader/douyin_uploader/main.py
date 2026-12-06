@@ -668,6 +668,35 @@ class DouYinVideo(DouYinBaseUploader):
         if not await self.set_self_declaration(page, self.declaration):
             raise RuntimeError(f"自主声明「{self.declaration}」设置失败，拒绝继续发布")
 
+    async def try_enable_original(self, page: Page) -> None:
+        """若抖音发布页存在「声明原创 / 原创声明」开关或复选框，尝试开启；没有则跳过。"""
+        try:
+            for label_text in ("声明原创", "原创声明"):
+                # 1) 复选框形式（label 包含文案且内部有 checkbox）
+                cb = page.locator(f'label:has-text("{label_text}") input[type="checkbox"]').first
+                if await cb.count():
+                    if not await cb.is_disabled() and not await cb.is_checked():
+                        await cb.click(force=True)
+                        await page.wait_for_timeout(400)
+                        douyin_logger.success(_msg("🏷️", f"已勾选抖音「{label_text}」"))
+                    return
+                # 2) Semi Switch 形式（同一行容器内包含文案和 semi-switch）
+                row = page.locator(f'div:has(> :text-is("{label_text}")):has(.semi-switch)').first
+                if await row.count():
+                    switch = row.locator(".semi-switch").first
+                    cls = (await switch.get_attribute("class")) or ""
+                    if "semi-switch-checked" not in cls and "semi-switch-disabled" not in cls:
+                        ctrl = switch.locator("input.semi-switch-native-control").first
+                        if await ctrl.count():
+                            await ctrl.click(force=True)
+                        else:
+                            await switch.click(force=True)
+                        await page.wait_for_timeout(400)
+                        douyin_logger.success(_msg("🏷️", f"已开启抖音「{label_text}」"))
+                    return
+        except Exception as exc:
+            douyin_logger.warning(_msg("🧾", f"尝试开启抖音原创声明失败，跳过继续发布：{exc}"))
+
     async def _clear_blocking_overlays(self, page: Page) -> None:
         """清除会拦截点击的浮层：填完话题后残留的话题/@提及下拉(publish-mention-wrapper)
         及其所在 semi-portal、其它非模态 semi-portal(tooltip/popover)、shepherd 引导层，
@@ -1056,11 +1085,11 @@ class DouYinVideo(DouYinBaseUploader):
             await self.set_product_link(page, self.productLink, self.productTitle)
             douyin_logger.info(_msg("🥳", "商品链接设置完成"))
 
-        # 自主声明：本项目成片含 AI 生成内容（TTS 配音 / AI 字幕 / AI 前贴片），
-        # 按平台合规如实选「内容由AI生成」（与转载等并列，单选，无二级选项、无需填来源）。
-        if not self.declaration:
-            self.declaration = "内容由AI生成"
+        # 自主声明：默认不加任何 AI 声明；只有调用方显式传了 declaration（--declaration）才设置。
         await self.apply_self_declaration(page)
+
+        # 若账号开通了抖音「声明原创 / 原创声明」开关则尝试勾选，没有就跳过。
+        await self.try_enable_original(page)
 
         # 先归集：此时尚未打开封面弹窗，避免 dy-creator-content-portal 封面浮层拦截合集下拉
         # （实测：封面弹窗在 headless 下常滞留"检测中"未关闭，会盖住"添加合集"下拉）
